@@ -31,6 +31,48 @@ three IOKit vtable override checks to `false`, so
 progress bar stops at about 50%. This matters for sheng for the same reason: the
 display hand-off depends on that callback.
 
+## Where the sheng kernel stops on Linux
+
+A full local run on Linux (ubuntu-24.04, the toolchain of
+`scripts/linux/setup-toolchain.py`, profile `macos-27.3-26C5035r`) built 22 of
+the 23 kernel archives and stopped inside `build-gop-legacy-display-27.py`.
+Five defects had to be fixed before it got that far; the sixth is the boundary.
+
+Fixed and verified locally:
+
+- `__ptrauth(key, addr, disc, "authenticates-null-values")`. The macOS 27 XNU
+  headers use Apple clang's four-argument form in `bsd/sys/ucred.h`,
+  `osfmk/ipc/ipc_port.h` and elsewhere. Upstream clang stops at three
+  (`ParseDecl.cpp`, `Attr.td`) even though `PointerAuthQualifier` already
+  carries the `AuthenticatesNullValues` bit, so the fourth argument now maps
+  onto it. An unknown flag string is still a diagnostic.
+- `-march=armv8.4-a` in `CROSS_EXTRA_FLAGS`. `osfmk/arm64/cswitch.s` reads
+  `DIT`, which the assembler rejects below ARMv8.4 even with
+  `-D__ARM_ARCH_8_4__=1`. The same flags also restore
+  `__ARM_ARCH_8_2__..8_5__`, which `os/atomic_private.h` needs to pick the CAS
+  form of `os_atomic_rmw_loop()`; without it `sched_clutch.c` fails on
+  "Expecting CAS implementation of os_atomic_rmw_loop()".
+- `DARWIN_TRIPLE` follows the profile. It was pinned to `arm64-apple-ios17.0`,
+  which made every archive recipe's `-mios-version-min=27.0` a
+  `-Werror,-Woverriding-option`.
+- `llvm-objcopy` must be the toolchain's own build. Ubuntu's 18.1.3 rejects
+  `--remove-section` on Mach-O, and the storage and adreno recipes rely on it
+  to drop `__DATA,__mod_init_func`.
+- `brew --prefix llvm` is the only brew call in the recipes; a shim answering
+  it with the toolchain's own LLVM prefix is enough.
+
+The boundary: `build-sheng-source-drivers.py` compiles `ShengHidInput`, whose
+`<IOHIDDevice.h>` pulls `<HIDDriverKit/IOHIDDevice.h>`. That header is generated
+by `iig` from `refer/IOHIDFamily/HIDDriverKit/IOHIDDevice.iig`, and expanding it
+walks into `<MacTypes.h>` (CoreServices) and the DriverKit framework headers.
+Those ship with Xcode, not with the open-source trees the Linux toolchain
+builds. `iig` itself runs on Linux, so the gap is SDK headers only. On macOS the
+same step finds them and needs nothing extra.
+
+That is why `macos-install.yml` builds the kernel on its own runner when the
+Linux job has no artifact to hand over, and why Homebrew LLVM stays off PATH
+there: the HID and display sources must see Xcode's clang.
+
 ## Data seed: macOS only
 
 `scripts/make-macos-data-seed.py` is the tool `board.toml` names as
