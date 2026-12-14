@@ -96,3 +96,22 @@ Both are already set on the fork this repository targets.
 2. `macos-install.yml` with `kernel_run_id` set to it, `skip_setup: true`.
 3. Flash `boot.img` and `payload.img` with the device repository's
    `scripts/build-flash-image.sh`.
+
+## Setting the secrets (web UI)
+
+`Settings → Secrets and variables → Actions → New repository secret`:
+
+1. `UNIXNU_UNIQUE_CHIP_ID` — the 8 hex digit platform seed of the device. It is
+   baked into `payload.img`/`boot.img` and must never be committed; `board.toml`
+   only records `adt.unique_chip_id = "required"`.
+2. `UNIXNU_LAB_PASSWORD` — the password of the `unixnu` administrator account
+   `make-macos-data-seed.py` creates with `--user`. `prepare-macos-install.py`
+   fails with `Set UNIXNU_LAB_PASSWORD to create the macOS administrator account`
+   when it is missing.
+
+Both are the same values already set on `RmU5f4Vq/UniXNU-sheng`. GitHub never
+returns a secret's value, so they have to be entered again here.
+
+Optional: `UNIXNU_DEVICE_TOKEN` — a PAT with `repo` on the device repository.
+Without it the workflows use `github.token`, which is enough while the device
+repository is `RmU5f4Vq/UniXNU-sheng` (same owner).

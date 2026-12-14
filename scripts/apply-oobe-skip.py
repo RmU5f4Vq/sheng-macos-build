@@ -48,9 +48,14 @@ def check(board, source):
         return 'board.toml names no skip_setup_tool'
     # payload.py runs `python3 ctx.tree / tool_path`: the tool is resolved in the
     # assembled tree, which merges the core checkout and the device repository,
-    # so it may legitimately live in either. Only report it when it is in neither.
-    if not any((candidate / tool).is_file() for candidate in (board.parent, *core_dirs(board))):
-        return f'skip_setup_tool {tool} is in neither the device repository nor a core checkout'
+    # so it may legitimately live in either -- and in CI both are separate
+    # checkouts that this script never sees. Report only when a core checkout is
+    # reachable and the tool is in neither tree.
+    candidates = [board.parent, *core_dirs(board)]
+    present = [c for c in candidates if c.is_dir()]
+    if present and not any((c / tool).is_file() for c in present):
+        if any((c / 'scripts/unixnu').is_dir() for c in present):
+            return f'skip_setup_tool {tool} is in neither the device repository nor the core checkout'
     return None
 
 
