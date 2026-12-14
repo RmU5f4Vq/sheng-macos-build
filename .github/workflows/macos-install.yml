@@ -144,6 +144,24 @@ jobs:
           ./unixnu defconfig sheng_macos_defconfig -D ../device --os "$OS_PROFILE"
           ./unixnu fetch --os "$OS_PROFILE"
 
+      # The kernel comes before the seed: the archive recipes read the XNU
+      # symbol list that a kernel pass writes, so prepare-macos-install.py
+      # cannot run on an unbuilt tree. The Linux job normally supplies the
+      # kernel; without it this runner builds one, which is why this job needs
+      # Xcode's DriverKit SDK for the HID and display sources.
+      - name: Build the kernel when no Linux artifact was supplied
+        working-directory: core
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [ -n "$(find ../kernel-artifact -name 'kernel.macho' -print -quit 2>/dev/null || true)" ]; then
+            echo "::notice::using the kernel built on Linux"
+            exit 0
+          fi
+          echo "::notice::no kernel artifact supplied; building the kernel on this runner"
+          ./unixnu build kernel --os "$OS_PROFILE"
+
       # prepare-macos-install.py is the official entry point: it makes the Data
       # seed with --skip-setup --auto-login and then signs the root windows.
       # It is what board.toml's data_seed_tool and skip_setup describe.
@@ -163,14 +181,14 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          kernel=$(find ../kernel-artifact -name 'kernel.macho' | head -1 || true)
-          payload_args=()
-          if [ -n "$kernel" ]; then
-            payload_args+=(--kernel "$kernel")
-          else
-            echo "::notice::no kernel artifact supplied; building the kernel on this runner"
-            ./unixnu build kernel
+          # The kernel step above leaves one of these two: the downloaded
+          # artifact, or the kernel this runner built into out/.
+          kernel=$(find ../kernel-artifact -name 'kernel.macho' -print -quit 2>/dev/null || true)
+          if [ -z "$kernel" ]; then
+            kernel=$(find out -name 'kernel.macho' -print -quit 2>/dev/null || true)
           fi
+          [ -n "$kernel" ] || { echo "::error::no kernel.macho: the kernel step produced nothing"; exit 1; }
+          payload_args=(--kernel "$kernel")
           seed=$(find out -name 'data.dbr' | head -1 || true)
           if [ -n "$seed" ]; then
             payload_args+=(--data-ramdisk "$seed")
