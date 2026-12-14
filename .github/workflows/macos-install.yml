@@ -196,6 +196,9 @@ jobs:
         working-directory: UniXNU
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          # build-gop-legacy-display-27.py caps each subprocess at 300 s by
+          # default; compiling the whole ath12k tree on a cold runner passes that.
+          UNIXNU_RUN_TIMEOUT: "1800"
         run: |
           set -euo pipefail
           if [ -n "$(find ../kernel-artifact -name 'kernel.macho' -print -quit 2>/dev/null || true)" ]; then
