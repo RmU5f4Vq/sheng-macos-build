@@ -23,15 +23,19 @@ on:
       device_ref:
         description: Device repository ref
         required: true
-        default: main
+        # sheng-macos-oobe is main with skip_setup turned on for the macOS profile.
+        default: sheng-macos-oobe
       core_repository:
         description: UniXNU core repository as owner/name
         required: true
-        default: UniXNU/UniXNU
+        # The fork carries linux-macos-kernel: the profile-aware triple, the ARMv8.4
+        # flags the arm64e kernel needs, the four-argument __ptrauth patch, the
+        # toolchain's own llvm-objcopy and the brew shim.
+        default: RmU5f4Vq/UniXNU
       core_ref:
         description: UniXNU core ref
         required: true
-        default: main
+        default: linux-macos-kernel
       os_profile:
         description: OS profile for the board
         required: true
