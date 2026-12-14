@@ -69,8 +69,10 @@ jobs:
         with:
           repository: ${{ inputs.core_repository }}
           ref: ${{ inputs.core_ref }}
-          # UniXNU/ rather than core/, matching what board.toml's
-          # package.unixnu = "../UniXNU" resolves against from device/.
+          # UniXNU/ is the name board.toml's package.unixnu = "../UniXNU"
+          # resolves against from device/; without an explicit path the checkout
+          # lands in a directory named after this repository instead.
+          path: UniXNU
           submodules: recursive
           persist-credentials: false
 
