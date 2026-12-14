@@ -176,6 +176,17 @@ jobs:
           ./unixnu defconfig sheng_macos_defconfig -D ../device --os "$OS_PROFILE"
           ./unixnu fetch --os "$OS_PROFILE"
 
+      # build-gop-legacy-display-27.py compiles the keyboard cover, which needs
+      # nanosic/MCU_Upgrade.bin from proprietary-files.txt. unixnu fetch does not
+      # pull it; extract-files.py does, from the @fetch mirror, checked against the
+      # pinned SHA-256. It has to run before the kernel, not inside the seed step.
+      - name: Extract the device firmware the kernel archives compile against
+        working-directory: UniXNU
+        run: |
+          set -euo pipefail
+          python3 ../device/scripts/extract-files.py --device ../device
+          python3 ../device/scripts/extract-files.py --device ../device --check
+
       # The kernel comes before the seed: the archive recipes read the XNU
       # symbol list that a kernel pass writes, so prepare-macos-install.py
       # cannot run on an unbuilt tree. The Linux job normally supplies the
