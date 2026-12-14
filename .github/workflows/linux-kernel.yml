@@ -15,15 +15,18 @@ on:
       device_ref:
         description: Device repository ref
         required: true
-        default: main
+        default: sheng-macos-oobe
       core_repository:
         description: UniXNU core repository as owner/name
         required: true
-        default: UniXNU/UniXNU
+        # linux-macos-kernel adds what the macOS profile needs on Linux: the
+        # profile-aware triple, -march=armv8.4-a, the four-argument __ptrauth
+        # patch, the toolchain's llvm-objcopy and the brew shim.
+        default: RmU5f4Vq/UniXNU
       core_ref:
         description: UniXNU core ref
         required: true
-        default: main
+        default: linux-macos-kernel
       defconfig:
         description: Defconfig name (configs/ of the device repository)
         required: true
@@ -102,7 +105,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: /opt/unixnu-linux
-          key: unixnu-linux-toolchain-v1-${{ runner.os }}-${{ hashFiles('core/scripts/linux/setup-toolchain.py', 'core/scripts/linux/llvm-xnu-builtin-type.patch') }}
+          key: unixnu-linux-toolchain-v2-${{ runner.os }}-${{ hashFiles('core/scripts/linux/setup-toolchain.py', 'core/scripts/linux/llvm-xnu-builtin-type.patch', 'core/scripts/linux/ptrauth-4arg.patch', 'core/scripts/linux/brew') }}
 
       - name: Install the Linux toolchain
         if: steps.toolchain-cache.outputs.cache-hit != 'true'
@@ -117,7 +120,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: /opt/unixnu-linux
-          key: unixnu-linux-toolchain-v1-${{ runner.os }}-${{ hashFiles('core/scripts/linux/setup-toolchain.py', 'core/scripts/linux/llvm-xnu-builtin-type.patch') }}
+          key: unixnu-linux-toolchain-v2-${{ runner.os }}-${{ hashFiles('core/scripts/linux/setup-toolchain.py', 'core/scripts/linux/llvm-xnu-builtin-type.patch', 'core/scripts/linux/ptrauth-4arg.patch', 'core/scripts/linux/brew') }}
 
       - name: Configure the board
         working-directory: core
