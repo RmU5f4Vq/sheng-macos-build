@@ -120,14 +120,39 @@ jobs:
 
       - name: Install the build tools
         run: |
-          brew install dtc llvm lld cmake mtools ninja glslang shaderc spirv-tools bison pkgconf rustup blacktop/tap/ipsw
+          # Homebrew LLVM stays off PATH, exactly as the official macOS job keeps it: the
+          # kernel's driver resolves it for the archive builders, and everything else must
+          # see Xcode's clang, whose DriverKit SDK the HID and display sources need.
+          brew install llvm lld mtools dtc ninja cmake glslang shaderc spirv-tools bison pkgconf rustup blacktop/tap/ipsw
+          if ! command -v unifdef >/dev/null; then
+            brew install unifdef
+            echo "$(brew --prefix unifdef)/bin" >> "$GITHUB_PATH"
+          fi
           {
             echo "$HOME/.cargo/bin"
-            echo "/opt/homebrew/opt/llvm/bin"
-            echo "/opt/homebrew/opt/lld/bin"
-            echo "/opt/homebrew/opt/bison/bin"
+            echo "$(brew --prefix lld)/bin"
+            echo "$(brew --prefix bison)/bin"
           } >> "$GITHUB_PATH"
           rustup toolchain install 1.98.0 --profile minimal --component rust-src
+
+      - name: Report the runner toolchain
+        run: |
+          sw_vers
+          uname -m
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          xcrun --sdk iphoneos --find mig
+          xcrun --sdk driverkit --show-sdk-path
+          clang --version | head -n 1
+          python3 --version
+          missing=0
+          for tool in git make clang cmake ninja ld.lld mformat mcopy dtc xcodebuild hdiutil ditto; do
+            path=$(command -v "$tool" || true)
+            printf '%-10s %s\n' "$tool" "${path:-MISSING}"
+            [ -n "$path" ] || missing=1
+          done
+          [ "$missing" = 0 ] || { echo "::error::missing host tool"; exit 1; }
+          df -h "$GITHUB_WORKSPACE"
 
       - name: Take the kernel built on Linux
         if: inputs.kernel_run_id != ''
