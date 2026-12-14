@@ -1,0 +1,166 @@
+name: sheng macOS kernel (Linux)
+
+# The kernel step needs no Apple SDK: UniXNU carries its own Linux toolchain
+# (scripts/linux/setup-toolchain.py), which builds clang with the
+# __builtin_xnu_type_* intrinsics, cctools ld64, mig and iig from source.
+# Everything below runs on a stock ubuntu runner.
+
+on:
+  workflow_dispatch:
+    inputs:
+      device_repository:
+        description: Device repository as owner/name
+        required: true
+        default: RmU5f4Vq/UniXNU-sheng
+      device_ref:
+        description: Device repository ref
+        required: true
+        default: main
+      core_repository:
+        description: UniXNU core repository as owner/name
+        required: true
+        default: UniXNU/UniXNU
+      core_ref:
+        description: UniXNU core ref
+        required: true
+        default: main
+      defconfig:
+        description: Defconfig name (configs/ of the device repository)
+        required: true
+        default: sheng_macos_defconfig
+      os_profile:
+        description: OS profile for the board (macos-27 is the macOS line)
+        required: true
+        default: macos-27
+      toolchain_cache:
+        description: Reuse the cached toolchain instead of rebuilding it
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sheng-macos-linux-${{ github.ref }}-${{ inputs.device_repository }}-${{ inputs.defconfig }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  kernel:
+    # Pinned to a glibc image: setup-toolchain.py refuses non-glibc hosts, and
+    # 24.04 carries the llvm-18/libclang-18 packages its --check expects.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    env:
+      UNIXNU_TOOLCHAIN: /opt/unixnu-linux
+      UNIXNU_UNIQUE_CHIP_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
+      UNIXNU_LAB_PASSWORD: ${{ secrets.UNIXNU_LAB_PASSWORD }}
+      DEFCONFIG: ${{ inputs.defconfig }}
+      OS_PROFILE: ${{ inputs.os_profile }}
+    steps:
+      - name: Check out UniXNU core
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.core_repository }}
+          ref: ${{ inputs.core_ref }}
+          path: core
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Check out the device repository
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.device_repository }}
+          ref: ${{ inputs.device_ref }}
+          path: device
+          submodules: recursive
+          token: ${{ secrets.UNIXNU_DEVICE_TOKEN || github.token }}
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Check the inputs
+        env:
+          HAS_CHIP_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID != '' }}
+        run: |
+          fail() { echo "::error::$1"; exit 1; }
+          [ -f device/board.toml ] || fail "the device repository has no board.toml"
+          [ -f "device/configs/$DEFCONFIG" ] || fail "device/configs/$DEFCONFIG not found: $(cd device/configs 2>/dev/null && printf '%s ' *_defconfig)"
+          [ "$HAS_CHIP_ID" = true ] || fail "set the repository secret UNIXNU_UNIQUE_CHIP_ID (8 hex digits): the platform seed is stored in no repository"
+          case "$(cat /proc/sys/kernel/osrelease)" in *microsoft*) fail "WSL kernel detected";; esac
+          echo "device: $(python3 -c "import tomllib;print(tomllib.load(open('device/board.toml','rb'))['board']['name'])")"
+
+      # The toolchain is several GB of LLVM plus cctools; rebuilding it on every
+      # run costs more than the kernel itself.
+      - name: Restore the Linux toolchain
+        id: toolchain-cache
+        if: inputs.toolchain_cache
+        uses: actions/cache/restore@v4
+        with:
+          path: /opt/unixnu-linux
+          key: unixnu-linux-toolchain-v1-${{ runner.os }}-${{ hashFiles('core/scripts/linux/setup-toolchain.py', 'core/scripts/linux/llvm-xnu-builtin-type.patch') }}
+
+      - name: Install the Linux toolchain
+        if: steps.toolchain-cache.outputs.cache-hit != 'true'
+        run: |
+          sudo -E env "PATH=$PATH" python3 core/scripts/linux/setup-toolchain.py "$UNIXNU_TOOLCHAIN" --jobs "$(nproc)"
+          test -x "$UNIXNU_TOOLCHAIN/llvm/bin/clang"
+          test -x "$UNIXNU_TOOLCHAIN/CommandLineTools/usr/bin/ld"
+          test -x "$UNIXNU_TOOLCHAIN/XcodeDefault.xctoolchain/usr/bin/iig"
+
+      - name: Save the Linux toolchain
+        if: inputs.toolchain_cache && steps.toolchain-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: /opt/unixnu-linux
+          key: unixnu-linux-toolchain-v1-${{ runner.os }}-${{ hashFiles('core/scripts/linux/setup-toolchain.py', 'core/scripts/linux/llvm-xnu-builtin-type.patch') }}
+
+      - name: Configure the board
+        working-directory: core
+        run: |
+          ./unixnu defconfig "$DEFCONFIG" -D ../device --os "$OS_PROFILE"
+          ./unixnu fetch --os "$OS_PROFILE"
+
+      # build-kernel-cold.sh breaks the prelink <-> archive cycle the way CI
+      # does: a bootstrap kernel without archives first, then the real config.
+      - name: Build the kernel
+        working-directory: core
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          ./scripts/build-kernel-cold.sh -D ../device --defconfig "$DEFCONFIG" --os "$OS_PROFILE"
+
+      - name: Verify the kernel image
+        working-directory: core
+        run: |
+          set -euo pipefail
+          k=$(find out -name 'kernel.macho' -path '*sheng*' | head -1)
+          [ -n "$k" ] || { echo "::error::no kernel.macho produced"; exit 1; }
+          echo "kernel: $k ($(stat -c %s "$k") bytes)"
+          file "$k"
+          # The Mach-O must be arm64e with __TEXT at the kernelcache base: the
+          # cctools ld64 -image_base result ld64.lld cannot produce.
+          otool -h "$k" | tee /tmp/header.txt
+          otool -l "$k" | grep -A2 'segname __TEXT' | tee /tmp/text.txt
+          grep -q 0xfffffff007004000 /tmp/text.txt \
+            || { echo "::error::__TEXT is not at 0xfffffff007004000"; exit 1; }
+          grep -qi arm64e /tmp/header.txt || echo "::warning::cputype is not arm64e (check the macOS profile)"
+
+      - name: Collect the text logs
+        if: always()
+        run: |
+          mkdir -p artifacts
+          find core/out -name '*.log' -exec cp --parents {} artifacts/ \; 2>/dev/null || true
+          find core/out -name 'kernel.macho' -exec cp --parents {} artifacts/ \; 2>/dev/null || true
+          ls -R artifacts | head -40
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sheng-macos-linux-kernel
+          path: artifacts/
+          retention-days: 7

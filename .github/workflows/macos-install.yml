@@ -1,0 +1,224 @@
+name: sheng macOS install media (macOS)
+
+# Everything here needs macOS itself, and nothing else does:
+#
+#   * make-macos-data-seed.py mounts the IPSW system volume with hdiutil and
+#     copies /System/Library/Templates/Data with `ditto` so the template's
+#     owners survive (root, _windowserver). --skip-setup writes
+#     /private/var/db/.AppleSetupDone plus the managed SkipSetupItems and a
+#     .skipbuddy home, which is the OOBE bypass.
+#   * make-root-policies.py needs the same mounted windows to sign the root
+#     policy bundles.
+#
+# The kernel is not built here: linux-kernel.yml produces it on ubuntu. This
+# workflow consumes that artifact and only assembles the payload and boot image.
+
+on:
+  workflow_dispatch:
+    inputs:
+      device_repository:
+        description: Device repository as owner/name
+        required: true
+        default: RmU5f4Vq/UniXNU-sheng
+      device_ref:
+        description: Device repository ref
+        required: true
+        default: main
+      core_repository:
+        description: UniXNU core repository as owner/name
+        required: true
+        default: UniXNU/UniXNU
+      core_ref:
+        description: UniXNU core ref
+        required: true
+        default: main
+      os_profile:
+        description: OS profile for the board
+        required: true
+        default: macos-27
+      kernel_run_id:
+        description: Run id of linux-kernel.yml to take kernel.macho from (empty builds the kernel here)
+        required: false
+        default: ""
+      skip_setup:
+        description: Mark Setup (OOBE) as done in the Data seed
+        type: boolean
+        default: true
+      data_gib:
+        description: Size of the persistent Data volume in GiB (empty uses board.toml)
+        required: false
+        default: ""
+      build_userdata:
+        description: Build the userdata root image (needs about 16 GB of disk)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: sheng-macos-install-${{ github.ref }}-${{ inputs.device_repository }}
+  cancel-in-progress: false
+
+env:
+  HOMEBREW_NO_AUTO_UPDATE: 1
+  HOMEBREW_NO_INSTALL_CLEANUP: 1
+  HOMEBREW_NO_ENV_HINTS: 1
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  install-media:
+    # macos-26 is arm64 and carries the Xcode 26 line the build is developed
+    # with; hdiutil and ditto are the reason this job exists at all.
+    runs-on: macos-26
+    timeout-minutes: 360
+    env:
+      UNIXNU_DEVICE: ${{ github.workspace }}/device
+      UNIXNU_UNIQUE_CHIP_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
+      UNIXNU_LAB_PASSWORD: ${{ secrets.UNIXNU_LAB_PASSWORD }}
+      OS_PROFILE: ${{ inputs.os_profile }}
+      SKIP_SETUP: ${{ inputs.skip_setup }}
+      DATA_GIB: ${{ inputs.data_gib }}
+    steps:
+      - name: Check out UniXNU core
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.core_repository }}
+          ref: ${{ inputs.core_ref }}
+          path: core
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Check out the device repository
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.device_repository }}
+          ref: ${{ inputs.device_ref }}
+          path: device
+          submodules: recursive
+          token: ${{ secrets.UNIXNU_DEVICE_TOKEN || github.token }}
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Check the inputs
+        env:
+          HAS_CHIP_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID != '' }}
+          HAS_PASSWORD: ${{ secrets.UNIXNU_LAB_PASSWORD != '' }}
+        run: |
+          fail() { echo "::error::$1"; exit 1; }
+          [ "$HAS_CHIP_ID" = true ] || fail "set UNIXNU_UNIQUE_CHIP_ID (8 hex digits)"
+          [ "$HAS_PASSWORD" = true ] || fail "set UNIXNU_LAB_PASSWORD: the macOS seed creates the administrator account with it"
+          [[ "$(printenv UNIXNU_UNIQUE_CHIP_ID)" =~ ^[0-9a-fA-F]{8}$ ]] || fail "UNIXNU_UNIQUE_CHIP_ID must be 8 hex digits"
+          command -v hdiutil >/dev/null || fail "hdiutil missing: this job must run on macOS"
+          command -v ditto   >/dev/null || fail "ditto missing: this job must run on macOS"
+
+      - name: Install the build tools
+        run: |
+          brew install dtc llvm lld cmake mtools ninja glslang shaderc spirv-tools bison pkgconf rustup blacktop/tap/ipsw
+          {
+            echo "$HOME/.cargo/bin"
+            echo "/opt/homebrew/opt/llvm/bin"
+            echo "/opt/homebrew/opt/lld/bin"
+            echo "/opt/homebrew/opt/bison/bin"
+          } >> "$GITHUB_PATH"
+          rustup toolchain install 1.98.0 --profile minimal --component rust-src
+
+      - name: Take the kernel built on Linux
+        if: inputs.kernel_run_id != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: sheng-macos-linux-kernel
+          path: kernel-artifact
+          run-id: ${{ inputs.kernel_run_id }}
+          github-token: ${{ secrets.UNIXNU_DEVICE_TOKEN || github.token }}
+
+      - name: Configure the board
+        working-directory: core
+        run: |
+          ./unixnu defconfig sheng_macos_defconfig -D ../device --os "$OS_PROFILE"
+          ./unixnu fetch --os "$OS_PROFILE"
+
+      # prepare-macos-install.py is the official entry point: it makes the Data
+      # seed with --skip-setup --auto-login and then signs the root windows.
+      # It is what board.toml's data_seed_tool and skip_setup describe.
+      - name: Prepare the macOS Data seed and root policies
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          args=()
+          if [ -n "$DATA_GIB" ]; then args+=(--gib "$DATA_GIB"); fi
+          sudo -E env "PATH=$PATH" "UNIXNU_LAB_PASSWORD=$UNIXNU_LAB_PASSWORD" \
+            python3 device/scripts/prepare-macos-install.py "${args[@]}"
+
+      - name: Build the payload and the boot image
+        working-directory: core
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          kernel=$(find ../kernel-artifact -name 'kernel.macho' | head -1 || true)
+          payload_args=()
+          if [ -n "$kernel" ]; then
+            payload_args+=(--kernel "$kernel")
+          else
+            echo "::notice::no kernel artifact supplied; building the kernel on this runner"
+            ./unixnu build kernel
+          fi
+          seed=$(find out -name 'data.dbr' | head -1 || true)
+          if [ -n "$seed" ]; then
+            payload_args+=(--data-ramdisk "$seed")
+            # The OOBE bypass: mark Setup as done in the seed the payload ships.
+            if [ "$SKIP_SETUP" = true ]; then payload_args+=(--skip-setup); fi
+          elif [ "$SKIP_SETUP" = true ]; then
+            echo "::error::skip_setup was requested but no Data seed was produced"; exit 1
+          fi
+          ./unixnu build payload "${payload_args[@]}"
+          ./unixnu bootimg
+
+      - name: Build the userdata root image
+        if: inputs.build_userdata
+        working-directory: core
+        run: |
+          ./unixnu build userdata
+          df -h "$GITHUB_WORKSPACE"
+
+      - name: Verify the boot image
+        working-directory: core
+        run: |
+          set -euo pipefail
+          boot=$(find out -name 'boot.img' -path '*sheng*' | head -1)
+          [ -n "$boot" ] || { echo "::error::no boot.img produced"; exit 1; }
+          echo "boot image: $boot ($(wc -c < "$boot" | tr -d ' ') bytes)"
+          # Android boot header v0 with the UniXNU magic the device flashes.
+          xxd -l 16 "$boot"
+          # The seed must carry the Setup-done marker when OOBE was skipped.
+          if [ "$SKIP_SETUP" = true ]; then
+            seed=$(find out -name 'data-skip-setup-*.dbr' | head -1 || true)
+            [ -n "$seed" ] && echo "skip-setup seed: $seed" \
+              || echo "::warning::no data-skip-setup-*.dbr; the seed was edited in place"
+          fi
+
+      - name: Collect the artifacts
+        if: always()
+        run: |
+          mkdir -p artifacts
+          target=$(find core/out -type d -name 'sheng_macos*' | head -1)
+          for f in boot/boot.img payload/payload.img kernel/kernel.macho package.manifest.json runtime/data.dbr; do
+            [ -f "$target/$f" ] && cp "$target/$f" "artifacts/$(basename "$f")"
+          done
+          find core/out -name '*.log' | head -60 | while read -r l; do cp "$l" "artifacts/$(echo "$l" | tr '/' '_')"; done
+          ls -la artifacts
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sheng-macos-install-media
+          path: artifacts/
+          retention-days: 7

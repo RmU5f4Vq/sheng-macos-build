@@ -1,0 +1,12 @@
+# Nothing derived from Apple software is ever committed: the seed, the kernel,
+# the payload and the boot image are build outputs.
+*.dbr
+*.img
+*.macho
+*.ipsw
+*.dmg
+out/
+artifacts/
+board.toml.bak
+__pycache__/
+*.pyc
