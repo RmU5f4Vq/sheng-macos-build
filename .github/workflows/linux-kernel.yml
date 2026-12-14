@@ -69,7 +69,8 @@ jobs:
         with:
           repository: ${{ inputs.core_repository }}
           ref: ${{ inputs.core_ref }}
-          path: core
+          # UniXNU/ rather than core/, matching what board.toml's
+          # package.unixnu = "../UniXNU" resolves against from device/.
           submodules: recursive
           persist-credentials: false
 
@@ -105,12 +106,12 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: /opt/unixnu-linux
-          key: unixnu-linux-toolchain-v2-${{ runner.os }}-${{ hashFiles('core/scripts/linux/setup-toolchain.py', 'core/scripts/linux/llvm-xnu-builtin-type.patch', 'core/scripts/linux/ptrauth-4arg.patch', 'core/scripts/linux/brew') }}
+          key: unixnu-linux-toolchain-v2-${{ runner.os }}-${{ hashFiles('UniXNU/scripts/linux/setup-toolchain.py', 'UniXNU/scripts/linux/llvm-xnu-builtin-type.patch', 'UniXNU/scripts/linux/ptrauth-4arg.patch', 'UniXNU/scripts/linux/brew') }}
 
       - name: Install the Linux toolchain
         if: steps.toolchain-cache.outputs.cache-hit != 'true'
         run: |
-          sudo -E env "PATH=$PATH" python3 core/scripts/linux/setup-toolchain.py "$UNIXNU_TOOLCHAIN" --jobs "$(nproc)"
+          sudo -E env "PATH=$PATH" python3 UniXNU/scripts/linux/setup-toolchain.py "$UNIXNU_TOOLCHAIN" --jobs "$(nproc)"
           test -x "$UNIXNU_TOOLCHAIN/llvm/bin/clang"
           test -x "$UNIXNU_TOOLCHAIN/CommandLineTools/usr/bin/ld"
           test -x "$UNIXNU_TOOLCHAIN/XcodeDefault.xctoolchain/usr/bin/iig"
@@ -120,10 +121,10 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: /opt/unixnu-linux
-          key: unixnu-linux-toolchain-v2-${{ runner.os }}-${{ hashFiles('core/scripts/linux/setup-toolchain.py', 'core/scripts/linux/llvm-xnu-builtin-type.patch', 'core/scripts/linux/ptrauth-4arg.patch', 'core/scripts/linux/brew') }}
+          key: unixnu-linux-toolchain-v2-${{ runner.os }}-${{ hashFiles('UniXNU/scripts/linux/setup-toolchain.py', 'UniXNU/scripts/linux/llvm-xnu-builtin-type.patch', 'UniXNU/scripts/linux/ptrauth-4arg.patch', 'UniXNU/scripts/linux/brew') }}
 
       - name: Configure the board
-        working-directory: core
+        working-directory: UniXNU
         run: |
           ./unixnu defconfig "$DEFCONFIG" -D ../device --os "$OS_PROFILE"
           ./unixnu fetch --os "$OS_PROFILE"
@@ -131,14 +132,14 @@ jobs:
       # build-kernel-cold.sh breaks the prelink <-> archive cycle the way CI
       # does: a bootstrap kernel without archives first, then the real config.
       - name: Build the kernel
-        working-directory: core
+        working-directory: UniXNU
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           ./scripts/build-kernel-cold.sh -D ../device --defconfig "$DEFCONFIG" --os "$OS_PROFILE"
 
       - name: Verify the kernel image
-        working-directory: core
+        working-directory: UniXNU
         run: |
           set -euo pipefail
           k=$(find out -name 'kernel.macho' -path '*sheng*' | head -1)
@@ -157,8 +158,8 @@ jobs:
         if: always()
         run: |
           mkdir -p artifacts
-          find core/out -name '*.log' -exec cp --parents {} artifacts/ \; 2>/dev/null || true
-          find core/out -name 'kernel.macho' -exec cp --parents {} artifacts/ \; 2>/dev/null || true
+          find UniXNU/out -name '*.log' -exec cp --parents {} artifacts/ \; 2>/dev/null || true
+          find UniXNU/out -name 'kernel.macho' -exec cp --parents {} artifacts/ \; 2>/dev/null || true
           ls -R artifacts | head -40
 
       - uses: actions/upload-artifact@v4

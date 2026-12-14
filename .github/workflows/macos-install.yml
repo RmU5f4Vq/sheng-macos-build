@@ -93,7 +93,8 @@ jobs:
         with:
           repository: ${{ inputs.core_repository }}
           ref: ${{ inputs.core_ref }}
-          path: core
+          # No path: the checkout lands in UniXNU/, which is what board.toml's
+          # package.unixnu = "../UniXNU" resolves against from device/.
           submodules: recursive
           persist-credentials: false
 
@@ -168,7 +169,7 @@ jobs:
           github-token: ${{ secrets.UNIXNU_DEVICE_TOKEN || github.token }}
 
       - name: Configure the board
-        working-directory: core
+        working-directory: UniXNU
         run: |
           ./unixnu defconfig sheng_macos_defconfig -D ../device --os "$OS_PROFILE"
           ./unixnu fetch --os "$OS_PROFILE"
@@ -179,7 +180,7 @@ jobs:
       # kernel; without it this runner builds one, which is why this job needs
       # Xcode's DriverKit SDK for the HID and display sources.
       - name: Build the kernel when no Linux artifact was supplied
-        working-directory: core
+        working-directory: UniXNU
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
@@ -205,7 +206,7 @@ jobs:
             python3 device/scripts/prepare-macos-install.py "${args[@]}"
 
       - name: Build the payload and the boot image
-        working-directory: core
+        working-directory: UniXNU
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
@@ -231,13 +232,13 @@ jobs:
 
       - name: Build the userdata root image
         if: inputs.build_userdata
-        working-directory: core
+        working-directory: UniXNU
         run: |
           ./unixnu build userdata
           df -h "$GITHUB_WORKSPACE"
 
       - name: Verify the boot image
-        working-directory: core
+        working-directory: UniXNU
         run: |
           set -euo pipefail
           boot=$(find out -name 'boot.img' -path '*sheng*' | head -1)
@@ -256,11 +257,11 @@ jobs:
         if: always()
         run: |
           mkdir -p artifacts
-          target=$(find core/out -type d -name 'sheng_macos*' | head -1)
+          target=$(find UniXNU/out -type d -name 'sheng_macos*' | head -1)
           for f in boot/boot.img payload/payload.img kernel/kernel.macho package.manifest.json runtime/data.dbr; do
             [ -f "$target/$f" ] && cp "$target/$f" "artifacts/$(basename "$f")"
           done
-          find core/out -name '*.log' | head -60 | while read -r l; do cp "$l" "artifacts/$(echo "$l" | tr '/' '_')"; done
+          find UniXNU/out -name '*.log' | head -60 | while read -r l; do cp "$l" "artifacts/$(echo "$l" | tr '/' '_')"; done
           ls -la artifacts
 
       - uses: actions/upload-artifact@v4
