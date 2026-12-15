@@ -78,7 +78,9 @@ jobs:
   install-media:
     # macos-26 is arm64 and carries the Xcode 26 line the build is developed
     # with; hdiutil and ditto are the reason this job exists at all.
-    runs-on: macos-26
+    # macos-15 is a stable hosted image. macos-26 is where this profile's Xcode
+    # lives in theory, but the pool kept cancelling the job before any step ran.
+    runs-on: macos-15
     timeout-minutes: 360
     env:
       UNIXNU_DEVICE: ${{ github.workspace }}/device
