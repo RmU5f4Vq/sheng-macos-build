@@ -153,13 +153,13 @@ jobs:
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
           xcrun --sdk iphoneos --find mig
-          # The macOS 27 profile compiles against the iPhoneOS 27 SDK; an older
-          # image fails deep inside the bootstrap with a wall of missing headers.
+          # macos-26 ships Xcode 26.6 with the iPhoneOS 26.5 SDK, and that is what
+          # builds this profile; macos-15's 18.5 does not. Reject anything older
+          # than 26 so the mismatch costs seconds instead of a full kernel pass.
           sdk=$(xcrun --sdk iphoneos --show-sdk-version)
-          case "$sdk" in
-            27.*) ;;
-            *) echo "::error::iPhoneOS SDK $sdk on this runner; macos-26 is required"; exit 1 ;;
-          esac
+          major=${sdk%%.*}
+          [ "$major" -ge 26 ] 2>/dev/null || {
+            echo "::error::iPhoneOS SDK $sdk on this runner; 26 or newer is required (macos-26)"; exit 1; }
           xcrun --sdk driverkit --show-sdk-path
           clang --version | head -n 1
           python3 --version
