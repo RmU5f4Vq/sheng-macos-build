@@ -246,14 +246,14 @@ jobs:
           elif [ "$SKIP_SETUP" = true ]; then
             echo "::error::skip_setup was requested but no Data seed was produced"; exit 1
           fi
-          ./unixnu build payload "${payload_args[@]}"
-          ./unixnu bootimg
+          ./unixnu build payload --os "$OS_PROFILE" "${payload_args[@]}"
+          ./unixnu bootimg --os "$OS_PROFILE"
 
       - name: Build the userdata root image
         if: inputs.build_userdata
         working-directory: UniXNU
         run: |
-          ./unixnu build userdata
+          ./unixnu build userdata --os "$OS_PROFILE"
           df -h "$GITHUB_WORKSPACE"
 
       - name: Verify the boot image
