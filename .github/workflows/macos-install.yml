@@ -198,26 +198,19 @@ jobs:
           python3 ../device/scripts/extract-files.py --device ../device
           python3 ../device/scripts/extract-files.py --device ../device --check
 
-      # The kernel comes before the seed: the archive recipes read the XNU
-      # symbol list that a kernel pass writes, so prepare-macos-install.py
-      # cannot run on an unbuilt tree. The Linux job normally supplies the
-      # kernel; without it this runner builds one, which is why this job needs
-      # Xcode's DriverKit SDK for the HID and display sources.
-      - name: Build the kernel when no Linux artifact was supplied
+      # The archives read the XNU symbol list a kernel pass writes, so the seed
+      # cannot be made on an unbuilt tree; and the kernel embeds the Data seed's
+      # volume UUID, so it cannot be linked before the seed exists. unixnu resolves
+      # that cycle in one invocation (cli.py binds the UUID when 'kernel' is among
+      # the steps), which is why the kernel is built together with the payload.
+      - name: Note where the kernel will come from
         working-directory: UniXNU
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          # build-gop-legacy-display-27.py caps each subprocess at 300 s by
-          # default; compiling the whole ath12k tree on a cold runner passes that.
-          UNIXNU_RUN_TIMEOUT: "1800"
         run: |
-          set -euo pipefail
           if [ -n "$(find ../kernel-artifact -name 'kernel.macho' -print -quit 2>/dev/null || true)" ]; then
-            echo "::notice::using the kernel built on Linux"
-            exit 0
+            echo "::notice::a kernel built on Linux was supplied"
+          else
+            echo "::notice::no kernel artifact; this runner will build it, which needs Xcode's DriverKit SDK"
           fi
-          echo "::notice::no kernel artifact supplied; building the kernel on this runner"
-          ./unixnu build kernel --os "$OS_PROFILE"
 
       # prepare-macos-install.py is the official entry point: it makes the Data
       # seed with --skip-setup --auto-login and then signs the root windows.
@@ -252,23 +245,23 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          # The kernel step above leaves one of these two: the downloaded
-          # artifact, or the kernel this runner built into out/.
-          kernel=$(find ../kernel-artifact -name 'kernel.macho' -print -quit 2>/dev/null || true)
-          if [ -z "$kernel" ]; then
-            kernel=$(find out -name 'kernel.macho' -print -quit 2>/dev/null || true)
-          fi
-          [ -n "$kernel" ] || { echo "::error::no kernel.macho: the kernel step produced nothing"; exit 1; }
-          payload_args=(--kernel "$kernel")
-          seed=$(find out -name 'data.dbr' | head -1 || true)
-          if [ -n "$seed" ]; then
-            payload_args+=(--data-ramdisk "$seed")
-            # The OOBE bypass: mark Setup as done in the seed the payload ships.
-            if [ "$SKIP_SETUP" = true ]; then payload_args+=(--skip-setup); fi
-          elif [ "$SKIP_SETUP" = true ]; then
+          seed=$(find out -name 'data.dbr' -print -quit 2>/dev/null || true)
+          if [ -z "$seed" ] && [ "$SKIP_SETUP" = true ]; then
             echo "::error::skip_setup was requested but no Data seed was produced"; exit 1
           fi
-          ./unixnu build payload --os "$OS_PROFILE" "${payload_args[@]}"
+          # One invocation: kernel, payload and boot image together. Splitting them
+          # leaves the kernel without the Data seed's volume UUID, and unixnu stops
+          # with 'Data seed UUID differs from the compiled configuration'.
+          payload_args=()
+          [ -n "$seed" ] && payload_args+=(--data-ramdisk "$seed")
+          if [ "$SKIP_SETUP" = true ]; then payload_args+=(--skip-setup); fi
+          kernel=$(find ../kernel-artifact -name 'kernel.macho' -print -quit 2>/dev/null || true)
+          if [ -n "$kernel" ]; then
+            payload_args+=(--kernel "$kernel")
+            ./unixnu build payload --os "$OS_PROFILE" "${payload_args[@]}"
+          else
+            UNIXNU_RUN_TIMEOUT=1800 ./unixnu build kernel payload --os "$OS_PROFILE" "${payload_args[@]}"
+          fi
           ./unixnu bootimg --os "$OS_PROFILE"
 
       # build-adreno-metal-plugin.py calls rust-pac-rewrite.py with check=True, so
