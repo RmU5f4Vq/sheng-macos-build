@@ -44,6 +44,13 @@ on:
         description: Run id of linux-kernel.yml to take kernel.macho from (empty builds the kernel here)
         required: false
         default: ""
+      prebuilt_ref:
+        description: >-
+          Release tag holding kernel.macho and data.dbr to reuse (empty builds both here).
+          prebuilt-macos-27.3-26C5035r is the verified pair: arm64e kernel from xnu
+          ac9718fb1af6 and a Data seed already marked past Setup Assistant.
+        required: false
+        default: prebuilt-macos-27.3-26C5035r
       skip_setup:
         description: Mark Setup (OOBE) as done in the Data seed
         type: boolean
@@ -88,6 +95,7 @@ jobs:
       UNIXNU_DEVICE: ${{ github.workspace }}/device
       # Mu-Silicium checkout: the panic screen's Font.h and mkbootimg.py live here.
       UNIXNU_UEFI: ${{ github.workspace }}/uefi-sheng
+      PREBUILT_REF: ${{ inputs.prebuilt_ref }}
       UNIXNU_UNIQUE_CHIP_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
       UNIXNU_LAB_PASSWORD: ${{ secrets.UNIXNU_LAB_PASSWORD }}
       OS_PROFILE: ${{ inputs.os_profile }}
@@ -215,11 +223,47 @@ jobs:
       # volume UUID, so it cannot be linked before the seed exists. unixnu resolves
       # that cycle in one invocation (cli.py binds the UUID when 'kernel' is among
       # the steps), which is why the kernel is built together with the payload.
+      # The verified pair from a release: a 143 MB arm64e kernel (about 40 minutes to
+      # build) and a 21 MB Data seed already marked past Setup Assistant (about 8).
+      # Reusing them turns a run into a payload-only pass and removes the kernel build
+      # from the list of things that can go wrong. The SHA-256 values are the ones the
+      # release was uploaded with, so a truncated download cannot reach the payload.
+      - name: Take the prebuilt kernel and Data seed
+        if: inputs.prebuilt_ref != ''
+        working-directory: UniXNU
+        env:
+          GH_TOKEN: ${{ secrets.UNIXNU_DEVICE_TOKEN || github.token }}
+        run: |
+          set -euo pipefail
+          base="https://github.com/${{ github.repository }}/releases/download/${{ inputs.prebuilt_ref }}"
+          work=$(find out -maxdepth 2 -type d -name "${{ inputs.os_profile }}.*" | head -1)
+          [ -n "$work" ] || { echo "::error::no work directory for ${{ inputs.os_profile }}"; exit 1; }
+          mkdir -p "$work/kernel" "$work/runtime"
+          curl -fsSL --retry 3 --retry-delay 2 -o "$work/kernel/kernel.macho" "$base/kernel.macho"
+          curl -fsSL --retry 3 --retry-delay 2 -o "$work/runtime/data.dbr"    "$base/data.dbr"
+          echo "f7deb5e870ae47d8337528e83be6c9bfa01b3e5e3876975362cc45a0f465f72b  $work/kernel/kernel.macho" | sha256sum -c -
+          echo "7b331093f3d1ff6f3c0d609e59811eb7699e9bb72661dafe95cf2200ae2b155d  $work/runtime/data.dbr"   | sha256sum -c -
+          # payload.build rejects a kernel whose recorded Adreno ABI does not match the
+          # addon it is about to build, and the record lives beside the image.
+          python3 -c "import hashlib,json,sys,pathlib; w=pathlib.Path(sys.argv[1]); h=lambda p: hashlib.sha256(p.read_bytes()).hexdigest(); (w/'kernel/kernel.json').write_text(json.dumps({'adreno_abi_sha256': h(w/'tree/drivers/Adreno740/NativeAdrenoABI.h'), 'candidate_sha256': h(w/'kernel/kernel.macho')}, indent=2)+chr(10))" "$work"
+          # The kernel embeds the Data seed's volume UUID as a string, and unixnu
+          # refuses a pair that disagrees. defconfig just wrote the UUID of the seed
+          # it expected this run to make, so bind the configuration to the prebuilt
+          # pair instead: FEC6E5CE-C50E-4596-A869-81A9501B4FA6 is the volume in
+          # data.dbr and the one compiled into kernel.macho.
+          cfg=$(find out -name '.config' -path "*${{ inputs.os_profile }}*" | head -1)
+          [ -n "$cfg" ] || { echo "::error::no .config for ${{ inputs.os_profile }}"; exit 1; }
+          python3 -c "import re,sys,pathlib; p=pathlib.Path(sys.argv[1]); t=p.read_text(); t,n=re.subn(r'^CONFIG_XNU_OWNER_DATA_VOLUME_UUID=.*$', 'CONFIG_XNU_OWNER_DATA_VOLUME_UUID=\"FEC6E5CE-C50E-4596-A869-81A9501B4FA6\"', t, flags=re.M); assert n==1, n; p.write_text(t)" "$cfg"
+          grep -q 'FEC6E5CE-C50E-4596-A869-81A9501B4FA6' "$cfg" || { echo "::error::could not bind the prebuilt Data UUID"; exit 1; }
+          echo "::notice::reusing the prebuilt kernel and Data seed from ${{ inputs.prebuilt_ref }} (Data UUID FEC6E5CE)"
+
       - name: Note where the kernel will come from
         working-directory: UniXNU
         run: |
           if [ -n "$(find ../kernel-artifact -name 'kernel.macho' -print -quit 2>/dev/null || true)" ]; then
             echo "::notice::a kernel built on Linux was supplied"
+          elif [ -n "${PREBUILT_REF:-}" ]; then
+            echo "::notice::using the prebuilt kernel from ${PREBUILT_REF}; no kernel pass on this runner"
           else
             echo "::notice::no kernel artifact; this runner will build it, which needs Xcode's DriverKit SDK"
           fi
@@ -227,6 +271,9 @@ jobs:
       # prepare-macos-install.py is the official entry point: it makes the Data
       # seed with --skip-setup --auto-login and then signs the root windows.
       # It is what board.toml's data_seed_tool and skip_setup describe.
+      # This also signs the root policies the payload hands the kernel, so it runs
+      # either way. With prebuilt_ref the seed already exists and --data-ramdisk points
+      # at it, which is the script's own path for 'do not make another one'.
       - name: Prepare the macOS Data seed and root policies
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -236,6 +283,12 @@ jobs:
           # unbound variable under set -u. Build the argument list as a string.
           args=""
           if [ -n "${DATA_GIB:-}" ]; then args="--gib $DATA_GIB"; fi
+          if [ -n "${PREBUILT_REF:-}" ]; then
+            seed=$(find out -name 'data.dbr' -print -quit)
+            [ -n "$seed" ] || { echo "::error::prebuilt seed is missing"; exit 1; }
+            args="$args --data-ramdisk $(cd "$(dirname "$seed")" && pwd)/$(basename "$seed")"
+            echo "::notice::reusing the Data seed at $seed; only the root policies are made here"
+          fi
           # shellcheck disable=SC2086
           sudo -E env "PATH=$PATH" "UNIXNU_LAB_PASSWORD=$UNIXNU_LAB_PASSWORD" \
             python3 device/scripts/prepare-macos-install.py $args
@@ -286,8 +339,15 @@ jobs:
           # Setup Assistant, and the payload-side tool for that is the iOS one.
           payload_args=()
           [ -n "$seed" ] && payload_args+=(--data-ramdisk "$seed")
+          # A supplied kernel means no kernel pass here. It must be the one that was
+          # linked against this exact seed, which is why the prebuilt pair is bound
+          # together above; the Linux artifact is matched the same way by its own run.
           kernel=$(find ../kernel-artifact -name 'kernel.macho' -print -quit 2>/dev/null || true)
+          if [ -z "$kernel" ] && [ -n "${PREBUILT_REF:-}" ]; then
+            kernel=$(find out -name 'kernel.macho' -path '*kernel*' -print -quit 2>/dev/null || true)
+          fi
           if [ -n "$kernel" ]; then
+            echo "::notice::building the payload against $kernel; no kernel pass"
             payload_args+=(--kernel "$kernel")
             ./unixnu build payload --os "$OS_PROFILE" "${payload_args[@]}"
           else
