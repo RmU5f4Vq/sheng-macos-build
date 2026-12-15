@@ -271,6 +271,22 @@ jobs:
           ./unixnu build payload --os "$OS_PROFILE" "${payload_args[@]}"
           ./unixnu bootimg --os "$OS_PROFILE"
 
+      # build-adreno-metal-plugin.py calls rust-pac-rewrite.py with check=True, so
+      # its message never reaches the log. Re-run it here to see why it fails closed.
+      - name: Surface the Rust PAC rewrite diagnostics
+        if: failure()
+        continue-on-error: true
+        working-directory: UniXNU
+        run: |
+          set -uo pipefail
+          t=$(find out -type d -name tree -path '*sheng_macos*' | head -1)
+          [ -n "$t" ] || { echo "no tree"; exit 0; }
+          exe=$(find "$t/build" -name NativeAdrenoMetal -type f 2>/dev/null | head -1)
+          map=$(find "$t/build" -name 'NativeAdrenoMetal.map' 2>/dev/null | head -1)
+          echo "exe=$exe map=$map"
+          [ -n "$exe" ] && [ -n "$map" ] || { echo "plugin not built"; exit 0; }
+          python3 "$t/scripts/rust-pac-rewrite.py" "$exe" "$map" libadreno_metal_bridge_pac.a 2>&1 | tail -40 || true
+
       - name: Build the userdata root image
         if: inputs.build_userdata
         working-directory: UniXNU
