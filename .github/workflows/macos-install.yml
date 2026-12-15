@@ -235,6 +235,17 @@ jobs:
           sudo -E env "PATH=$PATH" "UNIXNU_LAB_PASSWORD=$UNIXNU_LAB_PASSWORD" \
             python3 device/scripts/prepare-macos-install.py $args
 
+      # prepare-macos-install.py runs as root (it copies the Data template with
+      # its owners intact), so everything it touched belongs to root afterwards.
+      # The payload step runs as the runner user and writes into the same out/,
+      # which failed with PermissionError on runtime/request.json.
+      - name: Hand the build tree back to the runner user
+        working-directory: UniXNU
+        run: |
+          set -euo pipefail
+          sudo chown -R "$(id -u):$(id -g)" out
+          test -w out
+
       - name: Build the payload and the boot image
         working-directory: UniXNU
         env:
