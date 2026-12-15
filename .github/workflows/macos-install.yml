@@ -287,10 +287,12 @@ jobs:
           # unbound variable under set -u. Build the argument list as a string.
           args=""
           if [ -n "${DATA_GIB:-}" ]; then args="--gib $DATA_GIB"; fi
+          # prepare-macos-install.py makes a seed only when runtime/data.dbr is absent
+          # (`if not seed.exists()`), so the prebuilt one is reused by leaving it in
+          # place. It takes no --data-ramdisk; that flag belongs to unixnu.
           if [ -n "${PREBUILT_REF:-}" ]; then
             seed=$(find out -name 'data.dbr' -print -quit)
             [ -n "$seed" ] || { echo "::error::prebuilt seed is missing"; exit 1; }
-            args="$args --data-ramdisk $(cd "$(dirname "$seed")" && pwd)/$(basename "$seed")"
             echo "::notice::reusing the Data seed at $seed; only the root policies are made here"
           fi
           # shellcheck disable=SC2086
