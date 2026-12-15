@@ -78,9 +78,11 @@ jobs:
   install-media:
     # macos-26 is arm64 and carries the Xcode 26 line the build is developed
     # with; hdiutil and ditto are the reason this job exists at all.
-    # macos-15 is a stable hosted image. macos-26 is where this profile's Xcode
-    # lives in theory, but the pool kept cancelling the job before any step ran.
-    runs-on: macos-15
+    # macos-26 only: its Xcode ships the iPhoneOS 27 SDK this profile compiles
+    # against. macos-15 carries Xcode 16.4 / iPhoneOS 18.5, and the bootstrap dies
+    # on 'no such include directory .../iPhoneOS18.5.sdk'. A cancelled dispatch on
+    # this label is a pool hiccup, not a reason to move.
+    runs-on: macos-26
     timeout-minutes: 360
     env:
       UNIXNU_DEVICE: ${{ github.workspace }}/device
@@ -151,6 +153,13 @@ jobs:
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
           xcrun --sdk iphoneos --find mig
+          # The macOS 27 profile compiles against the iPhoneOS 27 SDK; an older
+          # image fails deep inside the bootstrap with a wall of missing headers.
+          sdk=$(xcrun --sdk iphoneos --show-sdk-version)
+          case "$sdk" in
+            27.*) ;;
+            *) echo "::error::iPhoneOS SDK $sdk on this runner; macos-26 is required"; exit 1 ;;
+          esac
           xcrun --sdk driverkit --show-sdk-path
           clang --version | head -n 1
           python3 --version
