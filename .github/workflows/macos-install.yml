@@ -245,9 +245,10 @@ jobs:
           echo "7b331093f3d1ff6f3c0d609e59811eb7699e9bb72661dafe95cf2200ae2b155d  $work/runtime/data.dbr"   | sha256sum -c -
           # payload.build rejects a kernel whose recorded Adreno ABI does not match the
           # addon it is about to build, and the record lives beside the image.
-          # The ABI header lives in the device repository; the tree copies it only for
-          # the archives. Ask unixnu for the value instead of guessing a path.
-          python3 -c "import hashlib,json,pathlib,sys; w=pathlib.Path(sys.argv[1]); dev=pathlib.Path(sys.argv[2]); h=lambda p: hashlib.sha256(p.read_bytes()).hexdigest(); abi=dev/'drivers/Adreno740/NativeAdrenoABI.h'; abi=abi if abi.is_file() else w/'tree/drivers/Adreno740/NativeAdrenoABI.h'; (w/'kernel/kernel.json').write_text(json.dumps({'adreno_abi_sha256': h(abi), 'candidate_sha256': h(w/'kernel/kernel.macho')}, indent=2)+chr(10))" "$work" ../device
+          # The header is in the core checkout (drivers/Adreno740), not in the device
+          # repository and not in the tree, which only holds a copy while the archives
+          # build. unixnu hashes this same file, so the record has to read it too.
+          python3 -c "import hashlib,json,pathlib,sys; w=pathlib.Path(sys.argv[1]); h=lambda p: hashlib.sha256(p.read_bytes()).hexdigest(); abi=pathlib.Path('drivers/Adreno740/NativeAdrenoABI.h'); assert abi.is_file(), abi; (w/'kernel/kernel.json').write_text(json.dumps({'adreno_abi_sha256': h(abi), 'candidate_sha256': h(w/'kernel/kernel.macho')}, indent=2)+chr(10))" "$work"
           # The kernel embeds the Data seed's volume UUID as a string, and unixnu
           # refuses a pair that disagrees. defconfig just wrote the UUID of the seed
           # it expected this run to make, so bind the configuration to the prebuilt
