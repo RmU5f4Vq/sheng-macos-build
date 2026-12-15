@@ -270,9 +270,10 @@ jobs:
           # One invocation: kernel, payload and boot image together. Splitting them
           # leaves the kernel without the Data seed's volume UUID, and unixnu stops
           # with 'Data seed UUID differs from the compiled configuration'.
+          # No --skip-setup here: prepare-macos-install.py already made the seed past
+          # Setup Assistant, and the payload-side tool for that is the iOS one.
           payload_args=()
           [ -n "$seed" ] && payload_args+=(--data-ramdisk "$seed")
-          if [ "$SKIP_SETUP" = true ]; then payload_args+=(--skip-setup); fi
           kernel=$(find ../kernel-artifact -name 'kernel.macho' -print -quit 2>/dev/null || true)
           if [ -n "$kernel" ]; then
             payload_args+=(--kernel "$kernel")
@@ -314,11 +315,21 @@ jobs:
           echo "boot image: $boot ($(wc -c < "$boot" | tr -d ' ') bytes)"
           # Android boot header v0 with the UniXNU magic the device flashes.
           xxd -l 16 "$boot"
-          # The seed must carry the Setup-done marker when OOBE was skipped.
+          # OOBE: the seed prepare-macos-install.py wrote must carry the Setup-done
+          # marker. make-macos-data-seed.py --skip-setup puts /private/var/db/.AppleSetupDone
+          # and a managed SkipSetupItems into it; grep the packed container for both
+          # names, which survive packing as plain strings.
           if [ "$SKIP_SETUP" = true ]; then
-            seed=$(find out -name 'data-skip-setup-*.dbr' | head -1 || true)
-            [ -n "$seed" ] && echo "skip-setup seed: $seed" \
-              || echo "::warning::no data-skip-setup-*.dbr; the seed was edited in place"
+            seed=$(find out -name 'data.dbr' -print -quit || true)
+            [ -n "$seed" ] || { echo "::error::no data.dbr to check for the OOBE marker"; exit 1; }
+            for marker in .AppleSetupDone SkipSetupItems; do
+              if grep -qa "$marker" "$seed"; then
+                echo "OOBE: $marker present in $seed"
+              else
+                echo "::error::$marker missing from $seed; the device would boot into Setup Assistant"
+                exit 1
+              fi
+            done
           fi
 
       - name: Collect the artifacts
