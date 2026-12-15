@@ -278,6 +278,7 @@ jobs:
       # either way. With prebuilt_ref the seed already exists and --data-ramdisk points
       # at it, which is the script's own path for 'do not make another one'.
       - name: Prepare the macOS Data seed and root policies
+        working-directory: UniXNU
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
@@ -294,7 +295,7 @@ jobs:
           fi
           # shellcheck disable=SC2086
           sudo -E env "PATH=$PATH" "UNIXNU_LAB_PASSWORD=$UNIXNU_LAB_PASSWORD" \
-            python3 device/scripts/prepare-macos-install.py $args
+            python3 ../device/scripts/prepare-macos-install.py $args
 
       # prepare-macos-install.py runs as root (it copies the Data template with
       # its owners intact), so everything it touched belongs to root afterwards.
