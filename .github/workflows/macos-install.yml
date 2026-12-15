@@ -86,6 +86,8 @@ jobs:
     timeout-minutes: 360
     env:
       UNIXNU_DEVICE: ${{ github.workspace }}/device
+      # Mu-Silicium checkout: the panic screen's Font.h and mkbootimg.py live here.
+      UNIXNU_UEFI: ${{ github.workspace }}/uefi-sheng
       UNIXNU_UNIQUE_CHIP_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
       UNIXNU_LAB_PASSWORD: ${{ secrets.UNIXNU_LAB_PASSWORD }}
       OS_PROFILE: ${{ inputs.os_profile }}
@@ -112,6 +114,16 @@ jobs:
           path: device
           submodules: recursive
           token: ${{ secrets.UNIXNU_DEVICE_TOKEN || github.token }}
+
+      # patch-xnu-entry-probe.py compiles scripts/xnu-panic-screen.c, which includes
+      # Font.h from Mu-Silicium's FrameBufferSerialPortLib; bootimg also needs
+      # uefi/Resources/Scripts/mkbootimg.py. Without this checkout the payload stops
+      # at "fatal error: 'Font.h' file not found".
+      - name: Check out Mu-Silicium for the panic screen font and mkbootimg
+        uses: actions/checkout@v4
+        with:
+          repository: UniXNU/uefi-sheng
+          path: uefi-sheng
 
       - uses: actions/setup-python@v5
         with:
