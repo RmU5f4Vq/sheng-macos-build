@@ -249,15 +249,6 @@ jobs:
           # repository and not in the tree, which only holds a copy while the archives
           # build. unixnu hashes this same file, so the record has to read it too.
           python3 -c "import hashlib,json,pathlib,sys; w=pathlib.Path(sys.argv[1]); h=lambda p: hashlib.sha256(p.read_bytes()).hexdigest(); abi=pathlib.Path('drivers/Adreno740/NativeAdrenoABI.h'); assert abi.is_file(), abi; (w/'kernel/kernel.json').write_text(json.dumps({'adreno_abi_sha256': h(abi), 'candidate_sha256': h(w/'kernel/kernel.macho')}, indent=2)+chr(10))" "$work"
-          # The kernel embeds the Data seed's volume UUID as a string, and unixnu
-          # refuses a pair that disagrees. defconfig just wrote the UUID of the seed
-          # it expected this run to make, so bind the configuration to the prebuilt
-          # pair instead: FEC6E5CE-C50E-4596-A869-81A9501B4FA6 is the volume in
-          # data.dbr and the one compiled into kernel.macho.
-          cfg=$(find out -name '.config' -path "*${{ inputs.os_profile }}*" | head -1)
-          [ -n "$cfg" ] || { echo "::error::no .config for ${{ inputs.os_profile }}"; exit 1; }
-          python3 -c "import re,sys,pathlib; p=pathlib.Path(sys.argv[1]); t=p.read_text(); t,n=re.subn(r'^CONFIG_XNU_OWNER_DATA_VOLUME_UUID=.*$', 'CONFIG_XNU_OWNER_DATA_VOLUME_UUID=\"FEC6E5CE-C50E-4596-A869-81A9501B4FA6\"', t, flags=re.M); assert n==1, n; p.write_text(t)" "$cfg"
-          grep -q 'FEC6E5CE-C50E-4596-A869-81A9501B4FA6' "$cfg" || { echo "::error::could not bind the prebuilt Data UUID"; exit 1; }
           echo "::notice::reusing the prebuilt kernel and Data seed from ${{ inputs.prebuilt_ref }} (Data UUID FEC6E5CE)"
 
       - name: Note where the kernel will come from
@@ -351,6 +342,18 @@ jobs:
           kernel=$(find ../kernel-artifact -name 'kernel.macho' -print -quit 2>/dev/null || true)
           if [ -z "$kernel" ] && [ -n "${PREBUILT_REF:-}" ]; then
             kernel=$(find out -name 'kernel.macho' -path '*kernel*' -print -quit 2>/dev/null || true)
+          fi
+          # The kernel embeds the Data seed's volume UUID as a string and unixnu refuses
+          # a pair that disagrees. Rebind right before the payload runs: anything that
+          # reassembles the tree between defconfig and here can put the defconfig value
+          # back. FEC6E5CE is the volume in data.dbr and the one compiled into the
+          # prebuilt kernel.macho.
+          if [ -n "${PREBUILT_REF:-}" ]; then
+            cfg=$(find out -name '.config' | head -1)
+            [ -n "$cfg" ] || { echo "::error::no .config"; exit 1; }
+            python3 -c "import re,sys,pathlib; p=pathlib.Path(sys.argv[1]); t=p.read_text(); t,n=re.subn(r'^CONFIG_XNU_OWNER_DATA_VOLUME_UUID=.*$', 'CONFIG_XNU_OWNER_DATA_VOLUME_UUID=\"FEC6E5CE-C50E-4596-A869-81A9501B4FA6\"', t, flags=re.M); assert n==1, n; p.write_text(t)" "$cfg"
+            grep -q 'FEC6E5CE' "$cfg" || { echo "::error::could not bind the prebuilt Data UUID"; exit 1; }
+            echo "::notice::bound the Data UUID to the prebuilt seed"
           fi
           if [ -n "$kernel" ]; then
             echo "::notice::building the payload against $kernel; no kernel pass"
