@@ -237,7 +237,25 @@ jobs:
         run: |
           set -euo pipefail
           sudo chown -R "$(id -u):$(id -g)" out
+          # prepare-macos-install.py also runs fetch-sources.py as root, so the
+          # ath12k / wpa_supplicant sources it downloaded under device/drivers are
+          # root-owned too; the payload's --check then reports them missing.
+          sudo chown -R "$(id -u):$(id -g)" ../device/drivers/Ath12kWifi/deps \
+            ../device/drivers/Ath12kWifi/out 2>/dev/null || true
           test -w out
+
+      # The wifi userspace build runs prepare-supplicant.py, which begins with
+      # `fetch-sources.py --check`; its message is swallowed by check=True. Print
+      # what is actually staged so a missing or root-owned source is obvious.
+      - name: Show the wifi source state
+        continue-on-error: true
+        working-directory: UniXNU
+        run: |
+          set -uo pipefail
+          d=../device/drivers/Ath12kWifi
+          ls -ld "$d/deps" "$d/out" 2>&1 | head -5
+          ls -l "$d/deps" 2>&1 | head -10
+          python3 "$d/tools/fetch-sources.py" --check 2>&1 | tail -20 || true
 
       - name: Build the payload and the boot image
         working-directory: UniXNU
