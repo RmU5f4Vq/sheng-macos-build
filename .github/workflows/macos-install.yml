@@ -322,6 +322,27 @@ jobs:
           ls -l "$d/deps" 2>&1 | head -10
           python3 "$d/tools/fetch-sources.py" --check 2>&1 | tail -20 || true
 
+      # root-policies.bin comes from the ShengUfs archive, which only runs inside a
+      # kernel build (build-arm-driver.py raises into build-sheng-source-storage.py
+      # for arm64e). Skipping the kernel therefore leaves the payload without the
+      # bundle it hands XNU, so run that one archive here instead.
+      - name: Make the root-policy bundle the skipped kernel would have made
+        if: inputs.prebuilt_ref != ''
+        working-directory: UniXNU
+        run: |
+          set -euo pipefail
+          work=$(cd "$(find out -mindepth 3 -maxdepth 3 -type d -name '*_macos' | head -1)" && pwd)
+          [ -n "$work" ] || { echo "::error::no work directory"; exit 1; }
+          policy="$work/tree/build/sheng-source-storage/root-policies.bin"
+          if [ -f "$policy" ]; then
+            echo "::notice::root policies already present"; exit 0
+          fi
+          export UNIXNU_IPSW_BUILD=26C5035r
+          export UNIXNU_DEVICE UNIXNU_UEFI UNIXNU_UNIQUE_CHIP_ID UNIXNU_LAB_PASSWORD
+          ( cd "$work/tree" && python3 scripts/build-arm-driver.py ShengUfs )
+          [ -f "$policy" ] || { echo "::error::the ShengUfs archive did not write $policy"; exit 1; }
+          echo "::notice::made root-policies.bin ($(stat -f%z "$policy" 2>/dev/null || stat -c%s "$policy") bytes)"
+
       - name: Build the payload and the boot image
         working-directory: UniXNU
         env:
