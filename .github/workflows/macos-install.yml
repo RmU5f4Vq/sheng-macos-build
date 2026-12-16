@@ -236,7 +236,10 @@ jobs:
         run: |
           set -euo pipefail
           base="https://github.com/${{ github.repository }}/releases/download/${{ inputs.prebuilt_ref }}"
-          work=$(find out -maxdepth 2 -type d -name "${{ inputs.os_profile }}.*" | head -1)
+          # The work directory is out/<device>/<profile>/<board>, one level deeper than
+          # the profile directory; -maxdepth 2 used to stop at the profile and put the
+          # files in out/<device>/<profile>/runtime, which unixnu never reads.
+          work=$(find out -mindepth 3 -maxdepth 3 -type d -name '*_macos' | head -1)
           [ -n "$work" ] || { echo "::error::no work directory for ${{ inputs.os_profile }}"; exit 1; }
           mkdir -p "$work/kernel" "$work/runtime"
           curl -fsSL --retry 3 --retry-delay 2 -o "$work/kernel/kernel.macho" "$base/kernel.macho"
@@ -282,7 +285,7 @@ jobs:
           # (`if not seed.exists()`), so the prebuilt one is reused by leaving it in
           # place. It takes no --data-ramdisk; that flag belongs to unixnu.
           if [ -n "${PREBUILT_REF:-}" ]; then
-            seed=$(find out -name 'data.dbr' -print -quit)
+            seed=$(find out -path '*_macos/runtime/data.dbr' -print -quit)
             [ -n "$seed" ] || { echo "::error::prebuilt seed is missing"; exit 1; }
             echo "::notice::reusing the Data seed at $seed; only the root policies are made here"
           fi
@@ -325,7 +328,11 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          seed=$(find out -name 'data.dbr' -print -quit 2>/dev/null || true)
+          # Two can exist: the prebuilt one in the board work directory and an older
+          # copy under the profile directory. Take the board one, which is the path
+          # unixnu defaults to.
+          seed=$(find out -path '*_macos/runtime/data.dbr' -print -quit 2>/dev/null || true)
+          [ -n "$seed" ] || seed=$(find out -name 'data.dbr' -print -quit 2>/dev/null || true)
           if [ -z "$seed" ] && [ "$SKIP_SETUP" = true ]; then
             echo "::error::skip_setup was requested but no Data seed was produced"; exit 1
           fi
