@@ -382,6 +382,13 @@ jobs:
           else
             UNIXNU_RUN_TIMEOUT=1800 ./unixnu build kernel payload --os "$OS_PROFILE" "${payload_args[@]}"
           fi
+          # bootimg needs the UEFI firmware volume, which is a build product of the
+          # Mu-Silicium checkout and not part of it. Building it also covers the boot
+          # shim that bootimg compiles against the same checkout.
+          if [ ! -f "$UNIXNU_UEFI/Build/shengPkg/DEBUG_CLANGPDB/FV/SILICIUM_UEFI.fd" ]; then
+            echo "::notice::building the UEFI firmware volume"
+            UNIXNU_RUN_TIMEOUT=3600 ./unixnu build firmware --os "$OS_PROFILE"
+          fi
           ./unixnu bootimg --os "$OS_PROFILE"
 
       # build-adreno-metal-plugin.py calls rust-pac-rewrite.py with check=True, so
