@@ -244,8 +244,16 @@ jobs:
           mkdir -p "$work/kernel" "$work/runtime"
           curl -fsSL --retry 3 --retry-delay 2 -o "$work/kernel/kernel.macho" "$base/kernel.macho"
           curl -fsSL --retry 3 --retry-delay 2 -o "$work/runtime/data.dbr"    "$base/data.dbr"
+          # The three-window root policy bundle the payload hands XNU. It is a kernel
+          # archive product (build-sheng-source-storage.py, reached from the ShengUfs
+          # component) and that archive reads the XNU compile records, so a run that
+          # skips the kernel cannot make it. This copy came out of a boot image known
+          # to start; its SHA-256 matches what this tree built locally.
+          mkdir -p "$work/tree/build/sheng-source-storage"
+          curl -fsSL --retry 3 --retry-delay 2 -o "$work/tree/build/sheng-source-storage/root-policies.bin" "$base/root-policies.bin"
           echo "f7deb5e870ae47d8337528e83be6c9bfa01b3e5e3876975362cc45a0f465f72b  $work/kernel/kernel.macho" | sha256sum -c -
           echo "7b331093f3d1ff6f3c0d609e59811eb7699e9bb72661dafe95cf2200ae2b155d  $work/runtime/data.dbr"   | sha256sum -c -
+          echo "f03f9e92ff9c9bdea71c9a1e81fa22f11a02066178c2bb8bd3eabb4d8b5b6d00  $work/tree/build/sheng-source-storage/root-policies.bin" | sha256sum -c -
           # payload.build rejects a kernel whose recorded Adreno ABI does not match the
           # addon it is about to build, and the record lives beside the image.
           # The header is in the core checkout (drivers/Adreno740), not in the device
@@ -284,10 +292,15 @@ jobs:
           # prepare-macos-install.py makes a seed only when runtime/data.dbr is absent
           # (`if not seed.exists()`), so the prebuilt one is reused by leaving it in
           # place. It takes no --data-ramdisk; that flag belongs to unixnu.
+          # The device repository now carries verification.json for the macOS profile,
+          # imported from a boot image known to start, so the signed headers and the
+          # public anchor are reused instead of rebuilt. Rebuilding them needs a kernel
+          # pass: build-sheng-source-storage.py reads the XNU compile records.
           if [ -n "${PREBUILT_REF:-}" ]; then
             seed=$(find out -path '*_macos/runtime/data.dbr' -print -quit)
             [ -n "$seed" ] || { echo "::error::prebuilt seed is missing"; exit 1; }
-            echo "::notice::reusing the Data seed at $seed; only the root policies are made here"
+            args="$args --reuse-policies"
+            echo "::notice::reusing the Data seed at $seed and the signed root policies"
           fi
           # shellcheck disable=SC2086
           sudo -E env "PATH=$PATH" "UNIXNU_LAB_PASSWORD=$UNIXNU_LAB_PASSWORD" \
@@ -321,27 +334,6 @@ jobs:
           ls -ld "$d/deps" "$d/out" 2>&1 | head -5
           ls -l "$d/deps" 2>&1 | head -10
           python3 "$d/tools/fetch-sources.py" --check 2>&1 | tail -20 || true
-
-      # root-policies.bin comes from the ShengUfs archive, which only runs inside a
-      # kernel build (build-arm-driver.py raises into build-sheng-source-storage.py
-      # for arm64e). Skipping the kernel therefore leaves the payload without the
-      # bundle it hands XNU, so run that one archive here instead.
-      - name: Make the root-policy bundle the skipped kernel would have made
-        if: inputs.prebuilt_ref != ''
-        working-directory: UniXNU
-        run: |
-          set -euo pipefail
-          work=$(cd "$(find out -mindepth 3 -maxdepth 3 -type d -name '*_macos' | head -1)" && pwd)
-          [ -n "$work" ] || { echo "::error::no work directory"; exit 1; }
-          policy="$work/tree/build/sheng-source-storage/root-policies.bin"
-          if [ -f "$policy" ]; then
-            echo "::notice::root policies already present"; exit 0
-          fi
-          export UNIXNU_IPSW_BUILD=26C5035r
-          export UNIXNU_DEVICE UNIXNU_UEFI UNIXNU_UNIQUE_CHIP_ID UNIXNU_LAB_PASSWORD
-          ( cd "$work/tree" && python3 scripts/build-arm-driver.py ShengUfs )
-          [ -f "$policy" ] || { echo "::error::the ShengUfs archive did not write $policy"; exit 1; }
-          echo "::notice::made root-policies.bin ($(stat -f%z "$policy" 2>/dev/null || stat -c%s "$policy") bytes)"
 
       - name: Build the payload and the boot image
         working-directory: UniXNU
